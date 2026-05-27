@@ -1,0 +1,661 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>PocketVR — Periscope Mechanism 3D</title>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@300;400;500;700&family=Bebas+Neue&display=swap');
+
+:root {
+  --bg: #05050c;
+  --gold: #e8ff00;
+  --blue: #00aaff;
+  --purple: #aa44ff;
+  --green: #00ff88;
+  --red: #ff4444;
+  --dim: #222240;
+  --text: #666688;
+}
+
+* { margin:0; padding:0; box-sizing:border-box; }
+html,body { background:var(--bg); color:var(--text); font-family:'Space Grotesk',sans-serif;
+  overflow-x:hidden; min-height:100vh; }
+
+/* ── HEADER ── */
+header { padding:24px 20px 0; }
+header h1 { font-family:'Bebas Neue'; font-size:clamp(1.8rem,7vw,3rem);
+  color:var(--gold); letter-spacing:0.04em; line-height:1; }
+header p { font-size:0.62rem; color:var(--dim); letter-spacing:0.18em;
+  text-transform:uppercase; margin-top:4px; margin-bottom:20px; }
+
+/* ── STAGE TABS ── */
+#stages { display:flex; gap:0; border-bottom:1px solid var(--dim);
+  margin:0 0 0; overflow-x:auto; }
+.stab { flex-shrink:0; padding:10px 18px; font-size:0.62rem; letter-spacing:0.12em;
+  text-transform:uppercase; color:var(--dim); cursor:pointer; border-bottom:2px solid transparent;
+  transition:all 0.2s; white-space:nowrap; }
+.stab.on { color:var(--gold); border-bottom-color:var(--gold); }
+
+/* ── CANVAS AREA ── */
+#scene { position:relative; width:100%; height:clamp(300px,55vw,500px); overflow:hidden; }
+canvas { width:100%; height:100%; display:block; cursor:grab; }
+canvas:active { cursor:grabbing; }
+
+/* ── STAGE DESCRIPTION ── */
+#desc { padding:16px 20px; min-height:120px; }
+#desc h2 { font-family:'Bebas Neue'; font-size:1.4rem; color:var(--gold);
+  letter-spacing:0.05em; margin-bottom:6px; }
+#desc p { font-size:0.72rem; line-height:1.8; color:var(--text); }
+#desc .highlight { color:var(--gold); font-weight:600; }
+#desc .blue { color:var(--blue); }
+#desc .green { color:var(--green); }
+#desc .purple { color:var(--purple); }
+
+/* ── LABELS OVERLAY ── */
+#labels { position:absolute; top:0; left:0; width:100%; height:100%;
+  pointer-events:none; }
+.lbl { position:absolute; font-family:'Space Grotesk'; font-size:clamp(8px,2vw,11px);
+  color:var(--gold); white-space:nowrap; opacity:0;
+  transition:opacity 0.4s; display:flex; align-items:center; gap:5px; }
+.lbl.vis { opacity:1; }
+.lbl-dot { width:5px; height:5px; border-radius:50%; background:var(--gold); flex-shrink:0; }
+.lbl-line { width:clamp(15px,4vw,30px); height:1px; background:var(--gold); opacity:0.5; }
+
+/* ── NAV ── */
+#nav { display:flex; gap:10px; padding:0 20px 24px; justify-content:center; }
+.nbtn { padding:10px 22px; font-size:0.65rem; letter-spacing:0.12em; text-transform:uppercase;
+  border:1px solid var(--dim); background:transparent; color:var(--dim);
+  cursor:pointer; transition:all 0.2s; }
+.nbtn:hover, .nbtn.on { border-color:var(--gold); color:var(--gold); }
+.nbtn.play { background:var(--gold); color:#000; border-color:var(--gold); font-weight:700; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Periscope → PocketVR</h1>
+  <p>3D interactive · drag to rotate · tap stages to see how it works</p>
+</header>
+
+<div id="stages">
+  <div class="stab on"  data-s="0">① Periscope Camera</div>
+  <div class="stab"     data-s="1">② PocketVR Comparison</div>
+  <div class="stab"     data-s="2">③ Collapsed (Closed)</div>
+  <div class="stab"     data-s="3">④ Deploying</div>
+  <div class="stab"     data-s="4">⑤ Extended (VR Mode)</div>
+  <div class="stab"     data-s="5">⑥ Full System</div>
+</div>
+
+<div id="scene">
+  <canvas id="c"></canvas>
+  <div id="labels"></div>
+</div>
+
+<div id="desc">
+  <h2 id="dtitle">Stage 1 — Periscope Camera</h2>
+  <p id="dbody">Loading...</p>
+</div>
+
+<div id="nav">
+  <button class="nbtn" id="btnPrev">← Prev</button>
+  <button class="nbtn" id="btnNext">Next →</button>
+</div>
+
+<script>
+'use strict';
+
+const canvas = document.getElementById('c');
+const ctx    = canvas.getContext('2d');
+let W, H, cx, cy;
+let rotY = 0.4, rotX = -0.2;
+let targetRotY = 0.4, targetRotX = -0.2;
+let autoRotate = true;
+let drag = false, lastX = 0, lastY = 0;
+let stage = 0;
+let barrelT = 0; // 0=closed, 1=open
+let targetBarrelT = 0;
+
+let t = 0;
+
+function init() {
+  const dpr = window.devicePixelRatio || 1;
+  W = canvas.offsetWidth;
+  H = canvas.offsetHeight;
+  canvas.width  = W * dpr;
+  canvas.height = H * dpr;
+  ctx.scale(dpr, dpr);
+  cx = W / 2; cy = H / 2;
+}
+
+// ── 3D PROJECTION ──────────────────────────────
+function project(x, y, z, scale=1) {
+  const cosY = Math.cos(rotY), sinY = Math.sin(rotY);
+  const cosX = Math.cos(rotX), sinX = Math.sin(rotX);
+  let rx = x * cosY - z * sinY;
+  let ry = y;
+  let rz = x * sinY + z * cosY;
+  let ry2 = ry * cosX - rz * sinX;
+  let rz2 = ry * sinX + rz * cosX;
+  const fov = 500;
+  const depth = fov / (fov + rz2 + 200);
+  return {
+    sx: cx + rx * depth * scale,
+    sy: cy + ry2 * depth * scale,
+    depth: rz2,
+    scale: depth * scale
+  };
+}
+
+function p3(x,y,z,s=1){ return project(x,y,z,s); }
+
+// ── DRAWING HELPERS ────────────────────────────
+function face(pts, fill, stroke, alpha=1) {
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.beginPath();
+  ctx.moveTo(pts[0].sx, pts[0].sy);
+  for(let i=1;i<pts.length;i++) ctx.lineTo(pts[i].sx, pts[i].sy);
+  ctx.closePath();
+  if(fill)  { ctx.fillStyle=fill;   ctx.fill(); }
+  if(stroke){ ctx.strokeStyle=stroke; ctx.lineWidth=1; ctx.stroke(); }
+  ctx.restore();
+}
+
+function ellipse3d(cx2, cy2, rx, ry, col, stroke, alpha=1) {
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.beginPath();
+  ctx.ellipse(cx2, cy2, rx, ry, 0, 0, Math.PI*2);
+  if(col)    { ctx.fillStyle=col;    ctx.fill();   }
+  if(stroke) { ctx.strokeStyle=stroke; ctx.lineWidth=1.5; ctx.stroke(); }
+  ctx.restore();
+}
+
+function tube(x, y, z, w, h, d, topCol, sideCol, strokeCol, alpha=1) {
+  // draw a box: front, top, right side
+  const TL = p3(x,y,z);
+  const TR = p3(x+w,y,z);
+  const BL = p3(x,y+h,z);
+  const BR = p3(x+w,y+h,z);
+  const TLb= p3(x,y,z+d);
+  const TRb= p3(x+w,y,z+d);
+  const BLb= p3(x,y+h,z+d);
+  const BRb= p3(x+w,y+h,z+d);
+
+  // back face
+  face([TLb,TRb,BRb,BLb], sideCol, strokeCol, alpha*0.5);
+  // bottom
+  face([BL,BR,BRb,BLb], sideCol, strokeCol, alpha*0.7);
+  // left
+  face([TL,TLb,BLb,BL], sideCol, strokeCol, alpha*0.6);
+  // right
+  face([TR,TRb,BRb,BR], sideCol, strokeCol, alpha*0.8);
+  // top
+  face([TL,TR,TRb,TLb], topCol, strokeCol, alpha*0.9);
+  // front face
+  face([TL,TR,BR,BL], topCol, strokeCol, alpha);
+}
+
+// ── STAGE DATA ─────────────────────────────────
+const stages = [
+  {
+    title: "① Periscope Camera — How It Already Works in Your Phone",
+    body: `Modern flagship phones (Samsung S24 Ultra, iPhone 15 Pro) already contain a periscope camera in the exact position where PocketVR sits. <span class="highlight">Light enters horizontally through the back glass → hits a 45° prism → bends 90° downward → travels through a long lens stack → hits the image sensor.</span> This allows 5–10× optical zoom because the optical path can be much longer than the phone is thick. <span class="blue">The periscope module is ~10×18mm footprint and 6mm deep</span> — the same space PocketVR uses.`,
+    barrelT: 0,
+    autoRotate: true
+  },
+  {
+    title: "② PocketVR Uses the Same Space — Reversed",
+    body: `PocketVR replaces or sits beside the periscope telephoto camera using <span class="highlight">identical physical dimensions and manufacturing processes.</span> The key difference: instead of bending external light IN to a sensor, PocketVR sends screen light OUT to your eye. <span class="green">No new manufacturing technique needed</span> — phone makers already build this mechanism. The prism is replaced by a Fresnel lens. The sensor is replaced by your eye.`,
+    barrelT: 0,
+    autoRotate: true
+  },
+  {
+    title: "③ Collapsed — Looks Like a Camera Lens",
+    body: `When not in use, the barrel is <span class="highlight">fully retracted and flush with the back glass</span>. The Fresnel lens sits in the aperture covered by a thin protective glass. From outside the phone it looks exactly like a third or fourth camera lens in the cluster. <span class="blue">Nobody knows it's a VR device.</span> The Hall sensor is inactive. Phone works completely normally.`,
+    barrelT: 0,
+    autoRotate: false
+  },
+  {
+    title: "④ Deploying — One Twist Extends All Three Stages",
+    body: `The user twists or pulls the outer barrel ring. <span class="highlight">Three concentric polycarbonate tubes telescope outward</span> — exactly like a camera zoom lens. Stage 1 (44mm OD) extends first, pulling stage 2 (38mm OD), then stage 3 (32mm OD). A <span class="gold">magnet embedded in stage 3 passes a Hall effect sensor</span> on the flex PCB. This 3.3V signal is sent instantly to the phone's SoC via GPIO, triggering automatic VR mode.`,
+    barrelT: 0.5,
+    autoRotate: false
+  },
+  {
+    title: "⑤ Extended — Full VR Mode Active",
+    body: `Barrel fully extended to 80mm. <span class="highlight">Fresnel lens (34mm, f/40mm) is now 40mm from the phone screen</span> — the exact focal distance for maximum FOV. The rubber eyecup at the end seals your eye socket, blocking all ambient light. Phone screen shows the VR image on the right half. <span class="green">Field of view: 80–90°. Equivalent to a 160" screen at 3 metres.</span> The phone gyroscope and accelerometer track head movement for a fully interactive VR experience.`,
+    barrelT: 1,
+    autoRotate: false
+  },
+  {
+    title: "⑥ Complete System — Screen to Eye",
+    body: `The full optical and electronic path: <span class="blue">OLED screen</span> emits VR image → passes through phone body (8mm) → through <span class="highlight">Fresnel lens</span> → through <span class="highlight">80mm barrel</span> → through <span class="green">rubber eyecup seal</span> → to <span class="purple">your eye</span>. The Hall sensor triggers the phone OS. The gyroscope tracks head movement. The SoC renders left and right eye images. <span class="highlight">Total cost of VR mechanism to manufacture: £6–10.</span>`,
+    barrelT: 1,
+    autoRotate: true
+  }
+];
+
+// ── SCALE ──────────────────────────────────────
+const S = 1.4; // global scale
+
+// ── DRAW FUNCTIONS ─────────────────────────────
+
+function drawPhoneBody() {
+  // Phone back — thin slab
+  const pw=120*S, ph=200*S, pd=8*S;
+  const ox=-60*S, oy=-100*S, oz=-4*S;
+  tube(ox,oy,oz, pw,ph,pd,
+    '#111120','#0d0d1a','#252535',0.95);
+}
+
+function drawCameraCluster() {
+  // Camera cluster bump (top of phone)
+  const cw=100*S, ch=80*S, cd=4*S;
+  const cox=-48*S, coy=-96*S, coz=-8*S;
+  tube(cox,coy,coz, cw,ch,cd,
+    '#141428','#111124','#1e1e30',0.95);
+
+  // Main camera lens
+  const mc = p3(-18*S,-60*S,-10*S);
+  ellipse3d(mc.sx,mc.sy,22*mc.scale,22*mc.scale,'#060608','#1e1e2a',0.9);
+  ellipse3d(mc.sx,mc.sy,14*mc.scale,14*mc.scale,'#030304','#111118',0.9);
+  ellipse3d(mc.sx,mc.sy,6*mc.scale, 6*mc.scale, '#010102',null,0.9);
+
+  // Wide camera
+  const wc = p3(14*S,-72*S,-10*S);
+  ellipse3d(wc.sx,wc.sy,15*wc.scale,15*wc.scale,'#060608','#1e1e2a',0.9);
+  ellipse3d(wc.sx,wc.sy,9*wc.scale, 9*wc.scale, '#030304',null,0.9);
+
+  // Periscope telephoto (rect)
+  const pt0 = p3(24*S,-94*S,-8*S);
+  const pt1 = p3(44*S,-94*S,-8*S);
+  const pt2 = p3(44*S,-18*S,-8*S);
+  const pt3 = p3(24*S,-18*S,-8*S);
+  face([pt0,pt1,pt2,pt3],'#080810','#1e1e2a',0.9);
+  // Periscope lens
+  const pl = p3(34*S,-56*S,-10*S);
+  ellipse3d(pl.sx,pl.sy,13*pl.scale,13*pl.scale,'#060608','#141420',0.9);
+  ellipse3d(pl.sx,pl.sy,7*pl.scale, 7*pl.scale,'#030304',null,0.9);
+
+  // Flash
+  const fl = p3(-40*S,-88*S,-10*S);
+  ctx.save();
+  ctx.globalAlpha=0.9;
+  ctx.fillStyle='#141414';
+  ctx.strokeStyle='#222';
+  ctx.lineWidth=1;
+  const fw=10*fl.scale, fh=7*fl.scale;
+  ctx.fillRect(fl.sx-fw/2,fl.sy-fh/2,fw,fh);
+  ctx.strokeRect(fl.sx-fw/2,fl.sy-fh/2,fw,fh);
+  ctx.restore();
+}
+
+function drawPeriscope(alpha=1) {
+  // Show the periscope mechanism cross-section
+  // Prism at top
+  const pr = p3(34*S,-88*S,-14*S);
+  ctx.save(); ctx.globalAlpha=alpha*0.85;
+  ctx.beginPath();
+  const prS = pr.scale;
+  ctx.moveTo(pr.sx,pr.sy-14*prS);
+  ctx.lineTo(pr.sx+14*prS,pr.sy);
+  ctx.lineTo(pr.sx-14*prS,pr.sy);
+  ctx.closePath();
+  ctx.fillStyle='#0a1428'; ctx.fill();
+  ctx.strokeStyle='#4488ff'; ctx.lineWidth=1.5; ctx.stroke();
+  ctx.restore();
+
+  // 45° mirror line
+  ctx.save(); ctx.globalAlpha=alpha*0.7;
+  ctx.strokeStyle='#4488ff'; ctx.lineWidth=2;
+  ctx.beginPath(); ctx.moveTo(pr.sx-10*prS,pr.sy-10*prS); ctx.lineTo(pr.sx+10*prS,pr.sy+2*prS); ctx.stroke();
+  ctx.restore();
+
+  // Lens stack (vertical tube)
+  const ls0 = p3(26*S,-76*S,-14*S);
+  const ls1 = p3(42*S,-76*S,-14*S);
+  const ls2 = p3(42*S,-22*S,-14*S);
+  const ls3 = p3(26*S,-22*S,-14*S);
+  face([ls0,ls1,ls2,ls3],'#06060e','#1a3a6a',alpha*0.6);
+
+  // Lens elements inside tube (4 lines)
+  for(let i=0;i<4;i++){
+    const ly = p3(34*S,(-70+i*16)*S,-14*S);
+    ctx.save(); ctx.globalAlpha=alpha*0.5;
+    ctx.strokeStyle='#4488ff'; ctx.lineWidth=1;
+    ctx.beginPath();
+    ctx.moveTo(ly.sx-7*ly.scale,ly.sy);
+    ctx.lineTo(ly.sx+7*ly.scale,ly.sy);
+    ctx.stroke(); ctx.restore();
+  }
+
+  // Image sensor at bottom
+  const sensor = p3(34*S,-18*S,-14*S);
+  ellipse3d(sensor.sx,sensor.sy,8*sensor.scale,5*sensor.scale,'#0a1a28','#4488ff',alpha*0.9);
+
+  // Light ray arrows (entering from outside, bending)
+  ctx.save(); ctx.globalAlpha=alpha*0.6;
+  ctx.strokeStyle='#4488ff'; ctx.lineWidth=1.5; ctx.setLineDash([3,3]);
+  // Horizontal ray
+  const r0 = p3(60*S,-86*S,-14*S);
+  const r1 = p3(38*S,-86*S,-14*S);
+  ctx.beginPath(); ctx.moveTo(r0.sx,r0.sy); ctx.lineTo(r1.sx,r1.sy); ctx.stroke();
+  // Vertical ray
+  const r2 = p3(34*S,-80*S,-14*S);
+  const r3 = p3(34*S,-24*S,-14*S);
+  ctx.beginPath(); ctx.moveTo(r2.sx,r2.sy); ctx.lineTo(r3.sx,r3.sy); ctx.stroke();
+  ctx.setLineDash([]);
+  // Arrow at end
+  ctx.fillStyle='#4488ff';
+  ctx.beginPath();
+  ctx.moveTo(r3.sx,r3.sy+2);
+  ctx.lineTo(r3.sx-4,r3.sy-6);
+  ctx.lineTo(r3.sx+4,r3.sy-6);
+  ctx.fill();
+  ctx.restore();
+
+  // Labels
+  labelAt(p3(34*S,-92*S,-10*S), '45° PRISM', '#4488ff');
+  labelAt(p3(34*S,-20*S,-10*S), 'IMAGE SENSOR', '#4488ff');
+}
+
+function drawVRMechanism(ext) {
+  // ext = 0..1 barrel extension
+  // Barrel extends along NEGATIVE Z axis = toward the viewer (out of phone back)
+  const bExt = ext * 100 * S; // how far out toward viewer
+
+  // Lens position = on the phone back (z = -10)
+  const lensX = 34*S, lensY = -56*S, lensZ = -10*S;
+
+  // Fresnel lens circle (always at back glass, facing outward)
+  const lens = p3(lensX, lensY, lensZ);
+  ellipse3d(lens.sx,lens.sy,17*lens.scale,17*lens.scale,'#0a1808','#e8ff00',0.95);
+  ellipse3d(lens.sx,lens.sy,13*lens.scale,13*lens.scale,'#081408','#e8ff0066',0.9);
+  ellipse3d(lens.sx,lens.sy,8*lens.scale, 8*lens.scale, 'none',   '#e8ff0055',0.8);
+  ellipse3d(lens.sx,lens.sy,4*lens.scale, 4*lens.scale, '#e8ff00',null,0.25);
+
+  if(ext < 0.05) {
+    // Closed — protective cover flush
+    ellipse3d(lens.sx,lens.sy,17*lens.scale,17*lens.scale,'#0a0a14','#e8ff0033',0.6);
+    labelAt(p3(lensX+20*S, lensY, lensZ), 'FLUSH · CLOSED', '#e8ff0055');
+    return;
+  }
+
+  // ── BARREL STAGES — each extends toward viewer (decreasing Z) ──
+  // Stage 1 (widest) — extends first, shorter travel
+  const z1 = lensZ - bExt * 0.40;
+  const r1 = 20*S;
+  // Draw as cylinder-ish: front face + side walls
+  const b1f = p3(lensX, lensY, z1);           // front centre
+  const b1_tl = p3(lensX-r1, lensY-r1, z1);
+  const b1_tr = p3(lensX+r1, lensY-r1, z1);
+  const b1_br = p3(lensX+r1, lensY+r1, z1);
+  const b1_bl = p3(lensX-r1, lensY+r1, z1);
+  const b1b_tl = p3(lensX-r1, lensY-r1, lensZ);
+  const b1b_tr = p3(lensX+r1, lensY-r1, lensZ);
+  const b1b_br = p3(lensX+r1, lensY+r1, lensZ);
+  const b1b_bl = p3(lensX-r1, lensY+r1, lensZ);
+  // Side walls (draw as faces)
+  face([b1_tl,b1_tr,b1b_tr,b1b_tl],'#0e0e1c','#e8ff00',0.75); // top wall
+  face([b1_bl,b1_br,b1b_br,b1b_bl],'#0c0c18','#e8ff00',0.65); // bottom wall
+  face([b1_tr,b1_br,b1b_br,b1b_tr],'#0f0f1e','#e8ff00',0.80); // right wall
+  face([b1_tl,b1_bl,b1b_bl,b1b_tl],'#0d0d1a','#e8ff00',0.55); // left wall
+  // Front face (ring — outer)
+  ellipse3d(b1f.sx,b1f.sy,r1*b1f.scale*1.05,r1*b1f.scale*1.05,'#0e0e1c','#e8ff00',0.9);
+  ellipse3d(b1f.sx,b1f.sy,(r1-4*S)*b1f.scale,(r1-4*S)*b1f.scale,'#06060e',null,0.9);
+
+  // Stage 2 — narrower, extends further
+  const z2 = lensZ - bExt * 0.70;
+  const r2 = 15*S;
+  const b2f = p3(lensX, lensY, z2);
+  const b2_tl = p3(lensX-r2, lensY-r2, z2);
+  const b2_tr = p3(lensX+r2, lensY-r2, z2);
+  const b2_br = p3(lensX+r2, lensY+r2, z2);
+  const b2_bl = p3(lensX-r2, lensY+r2, z2);
+  const b2b_tl = p3(lensX-r2, lensY-r2, z1);
+  const b2b_tr = p3(lensX+r2, lensY-r2, z1);
+  const b2b_br = p3(lensX+r2, lensY+r2, z1);
+  const b2b_bl = p3(lensX-r2, lensY+r2, z1);
+  face([b2_tl,b2_tr,b2b_tr,b2b_tl],'#0c0c18','#e8ff00',0.75);
+  face([b2_bl,b2_br,b2b_br,b2b_bl],'#0a0a16','#e8ff00',0.65);
+  face([b2_tr,b2_br,b2b_br,b2b_tr],'#0d0d1c','#e8ff00',0.80);
+  ellipse3d(b2f.sx,b2f.sy,r2*b2f.scale*1.05,r2*b2f.scale*1.05,'#0c0c18','#e8ff00',0.88);
+  ellipse3d(b2f.sx,b2f.sy,(r2-4*S)*b2f.scale,(r2-4*S)*b2f.scale,'#050510',null,0.88);
+
+  // Stage 3 (innermost) — narrowest, extends furthest toward viewer
+  const z3 = lensZ - bExt;
+  const r3 = 11*S;
+  const b3f = p3(lensX, lensY, z3);
+  const b3_tl = p3(lensX-r3, lensY-r3, z3);
+  const b3_tr = p3(lensX+r3, lensY-r3, z3);
+  const b3_br = p3(lensX+r3, lensY+r3, z3);
+  const b3_bl = p3(lensX-r3, lensY+r3, z3);
+  const b3b_tl = p3(lensX-r3, lensY-r3, z2);
+  const b3b_tr = p3(lensX+r3, lensY-r3, z2);
+  const b3b_br = p3(lensX+r3, lensY+r3, z2);
+  const b3b_bl = p3(lensX-r3, lensY+r3, z2);
+  face([b3_tl,b3_tr,b3b_tr,b3b_tl],'#0a0a16','#e8ff00',0.75);
+  face([b3_bl,b3_br,b3b_br,b3b_bl],'#080814','#e8ff00',0.65);
+  face([b3_tr,b3_br,b3b_br,b3b_tr],'#0b0b18','#e8ff00',0.80);
+  ellipse3d(b3f.sx,b3f.sy,r3*b3f.scale*1.05,r3*b3f.scale*1.05,'#0a0a16','#e8ff00',0.9);
+  ellipse3d(b3f.sx,b3f.sy,(r3-3*S)*b3f.scale,(r3-3*S)*b3f.scale,'#040410',null,0.9);
+
+  // Rubber eyecup (at front of stage 3, faces viewer)
+  if(ext > 0.7) {
+    const ecZ = z3 - 10*S;
+    const ec  = p3(lensX, lensY, ecZ);
+    ellipse3d(ec.sx,ec.sy,22*ec.scale,22*ec.scale,'#0a1a0a','#00ff88',0.9*ext);
+    ellipse3d(ec.sx,ec.sy,15*ec.scale,15*ec.scale,'#060e06','#00ff8855',0.8*ext);
+    ellipse3d(ec.sx,ec.sy, 8*ec.scale, 8*ec.scale,'#030804',null,0.8*ext);
+    if(ext > 0.9) {
+      labelAt(p3(lensX+15*S, lensY-18*S, ecZ), 'RUBBER EYECUP', '#00ff88');
+    }
+  }
+
+  // Hall sensor signal flash
+  if(ext > 0.25 && ext < 0.65) {
+    const hs = p3(lensX+22*S, lensY, lensZ-5*S);
+    const pulse = Math.sin(t*0.25)*0.5+0.5;
+    ctx.save(); ctx.globalAlpha=pulse*0.9;
+    ctx.fillStyle='#00ff88';
+    ctx.beginPath(); ctx.arc(hs.sx,hs.sy,5*hs.scale,0,Math.PI*2); ctx.fill();
+    ctx.strokeStyle='#00ff88'; ctx.lineWidth=1.5;
+    ctx.beginPath(); ctx.arc(hs.sx,hs.sy,9*hs.scale*(0.5+pulse*0.5),0,Math.PI*2); ctx.stroke();
+    ctx.restore();
+    labelAt(p3(lensX+30*S, lensY+4*S, lensZ-5*S), 'HALL SENSOR → VR MODE', '#00ff88');
+  }
+
+  // Labels
+  if(ext > 0.5) {
+    labelAt(p3(lensX+22*S, lensY-10*S, z1-5*S), 'STAGE 1', '#e8ff00');
+    labelAt(p3(lensX+22*S, lensY-10*S, z2-5*S), 'STAGE 2', '#e8ff0099');
+    labelAt(p3(lensX+22*S, lensY-10*S, z3-5*S), 'STAGE 3', '#e8ff0066');
+  }
+  labelAt(p3(lensX+20*S, lensY+16*S, lensZ), 'FRESNEL LENS', '#e8ff00');
+
+  // Light ray out toward viewer
+  if(ext > 0.8) {
+    ctx.save();
+    ctx.globalAlpha = 0.55;
+    ctx.strokeStyle='#e8ff00'; ctx.lineWidth=1.5; ctx.setLineDash([4,3]);
+    const rayStart = p3(lensX, lensY, lensZ+5*S); // from screen side
+    const rayEnd   = p3(lensX, lensY, z3-12*S);   // to eye
+    ctx.beginPath(); ctx.moveTo(rayStart.sx,rayStart.sy); ctx.lineTo(rayEnd.sx,rayEnd.sy); ctx.stroke();
+    ctx.setLineDash([]);
+    // arrowhead pointing toward viewer (rayEnd closer = larger)
+    const ar = rayEnd;
+    ctx.fillStyle='#e8ff00';
+    ctx.beginPath();
+    ctx.arc(ar.sx, ar.sy, 4*ar.scale, 0, Math.PI*2);
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+function drawScreen(highlight=false) {
+  // Screen is on the FRONT of phone (positive Z face)
+  const sc0 = p3(-60*S,  96*S, 4*S);
+  const sc1 = p3( 60*S,  96*S, 4*S);
+  const sc2 = p3( 60*S, -96*S, 4*S);
+  const sc3 = p3(-60*S, -96*S, 4*S);
+  face([sc0,sc1,sc2,sc3],highlight?'#040818':'#030308','#0a0a18',0.9);
+  if(highlight){
+    const sh0 = p3( 2*S,  80*S, 4*S);
+    const sh1 = p3(58*S,  80*S, 4*S);
+    const sh2 = p3(58*S, -40*S, 4*S);
+    const sh3 = p3( 2*S, -40*S, 4*S);
+    face([sh0,sh1,sh2,sh3],'#040e18','#1a3a6a',0.8);
+    labelAt(p3(30*S, 20*S, 6*S),'VR IMAGE →','#4488ff');
+  }
+}
+
+function drawEye(extended) {
+  if(!extended) return;
+  // Eye is in FRONT of phone, along Z axis (toward viewer)
+  const eyeZ = -10*S - 100*S - 22*S; // past the extended barrel
+  const ey = p3(34*S, -56*S, eyeZ);
+  ellipse3d(ey.sx,ey.sy,22*ey.scale,14*ey.scale,'#0a0a14','#2a2a3a',0.9);
+  ellipse3d(ey.sx,ey.sy,14*ey.scale,10*ey.scale,'#060610',null,0.9);
+  ellipse3d(ey.sx,ey.sy, 7*ey.scale, 7*ey.scale,'#00ff88',null,0.85);
+  labelAt(p3(34*S+16*S, -56*S-10*S, eyeZ),'YOUR EYE','#00ff88');
+}
+
+// ── LABEL HELPER ───────────────────────────────
+function labelAt(pt, text, col) {
+  ctx.save();
+  ctx.font = `${Math.max(8,10*pt.scale)}px Space Grotesk`;
+  ctx.fillStyle = col;
+  ctx.globalAlpha = 0.85;
+  ctx.fillText(text, pt.sx+8, pt.sy+4);
+  // dot
+  ctx.fillStyle = col;
+  ctx.beginPath();
+  ctx.arc(pt.sx, pt.sy, 2.5, 0, Math.PI*2);
+  ctx.fill();
+  ctx.restore();
+}
+
+// ── MAIN DRAW ──────────────────────────────────
+function draw() {
+  ctx.clearRect(0,0,W,H);
+
+  // Background
+  ctx.fillStyle='#05050c';
+  ctx.fillRect(0,0,W,H);
+
+  // Smooth interpolation
+  rotY += (targetRotY - rotY) * 0.08;
+  rotX += (targetRotX - rotX) * 0.08;
+  barrelT += (targetBarrelT - barrelT) * 0.06;
+
+  if(autoRotate && !drag) {
+    targetRotY += 0.008;
+  }
+
+  t++;
+
+  // Draw based on stage
+  switch(stage) {
+    case 0: // Periscope camera
+      drawPhoneBody();
+      drawCameraCluster();
+      drawPeriscope(1);
+      break;
+    case 1: // Comparison
+      drawPhoneBody();
+      drawCameraCluster();
+      drawPeriscope(0.4);
+      drawVRMechanism(0);
+      labelAt(p3(-10*S,-56*S,-8*S),'PERISCOPE CAM →','#4488ff');
+      labelAt(p3(60*S,-56*S,-8*S),'← VR LENS','#e8ff00');
+      break;
+    case 2: // Collapsed
+      drawPhoneBody();
+      drawCameraCluster();
+      drawVRMechanism(0);
+      labelAt(p3(34*S,-52*S,-8*S),'FLUSH WITH GLASS','#e8ff00');
+      labelAt(p3(34*S,-42*S,-8*S),'LOOKS LIKE CAMERA','#666688');
+      break;
+    case 3: // Deploying
+      drawPhoneBody();
+      drawCameraCluster();
+      drawVRMechanism(barrelT);
+      break;
+    case 4: // Extended
+      drawPhoneBody();
+      drawCameraCluster();
+      drawVRMechanism(barrelT);
+      drawEye(barrelT > 0.9);
+      break;
+    case 5: // Full system
+      drawPhoneBody();
+      drawScreen(true);
+      drawCameraCluster();
+      drawVRMechanism(barrelT);
+      drawEye(barrelT > 0.9);
+      break;
+  }
+
+  requestAnimationFrame(draw);
+}
+
+// ── INTERACTION ────────────────────────────────
+canvas.addEventListener('mousedown', e => {
+  drag=true; lastX=e.clientX; lastY=e.clientY; autoRotate=false;
+});
+canvas.addEventListener('mousemove', e => {
+  if(!drag) return;
+  targetRotY += (e.clientX-lastX)*0.008;
+  targetRotX += (e.clientY-lastY)*0.005;
+  targetRotX = Math.max(-0.6, Math.min(0.6, targetRotX));
+  lastX=e.clientX; lastY=e.clientY;
+});
+canvas.addEventListener('mouseup',   ()=>drag=false);
+canvas.addEventListener('mouseleave',()=>drag=false);
+
+canvas.addEventListener('touchstart', e=>{
+  drag=true; lastX=e.touches[0].clientX; lastY=e.touches[0].clientY;
+  autoRotate=false; e.preventDefault();
+},{passive:false});
+canvas.addEventListener('touchmove', e=>{
+  if(!drag) return;
+  targetRotY += (e.touches[0].clientX-lastX)*0.008;
+  targetRotX += (e.touches[0].clientY-lastY)*0.005;
+  targetRotX = Math.max(-0.6, Math.min(0.6, targetRotX));
+  lastX=e.touches[0].clientX; lastY=e.touches[0].clientY;
+  e.preventDefault();
+},{passive:false});
+canvas.addEventListener('touchend',()=>drag=false);
+
+// ── STAGE SWITCHING ────────────────────────────
+function setStage(n) {
+  stage = n;
+  const data = stages[n];
+  targetBarrelT = data.barrelT;
+  autoRotate = data.autoRotate;
+  if(!data.autoRotate) { targetRotY = 0.5; targetRotX = -0.15; }
+  document.getElementById('dtitle').textContent = data.title;
+  document.getElementById('dbody').innerHTML = data.body;
+  document.querySelectorAll('.stab').forEach((t,i)=>t.classList.toggle('on',i===n));
+}
+
+document.querySelectorAll('.stab').forEach(t=>{
+  t.addEventListener('click',()=>setStage(parseInt(t.dataset.s)));
+});
+
+document.getElementById('btnNext').addEventListener('click',()=>{
+  setStage((stage+1)%stages.length);
+});
+document.getElementById('btnPrev').addEventListener('click',()=>{
+  setStage((stage-1+stages.length)%stages.length);
+});
+
+window.addEventListener('resize',()=>{init();cx=W/2;cy=H/2;});
+init(); cx=W/2; cy=H/2;
+setStage(0);
+draw();
+</script>
+</body>
+</html>
